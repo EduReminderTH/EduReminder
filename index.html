@@ -3422,6 +3422,37 @@ let groupMessageReadObserver = null;
 const pendingGroupReadIds = new Set();
 let groupTypingTimeout = null;
 let groupTypingLastSent = 0;
+let groupChatPollTimer = null;
+let groupChatLastMessageId = null;
+let groupChatPollInFlight = false;
+
+function startGroupChatFallbackPolling(groupId) {
+  if (groupChatPollTimer) clearInterval(groupChatPollTimer);
+  groupChatLastMessageId = null;
+  groupChatPollTimer = setInterval(async () => {
+    if (!currentUser || activeStudyGroupId !== groupId || groupChatPollInFlight) return;
+    const chatTab = document.getElementById('groupTabChat');
+    if (!chatTab || chatTab.hidden || document.hidden) return;
+    groupChatPollInFlight = true;
+    try {
+      const { data, error } = await supabaseClient
+        .from('study_group_messages')
+        .select('id')
+        .eq('group_id', groupId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (error) throw error;
+      const latestId = data?.[0]?.id || null;
+      if (latestId && latestId !== groupChatLastMessageId) {
+        await loadActiveGroupContent();
+      }
+    } catch (error) {
+      console.warn('ตรวจสอบข้อความแชตอัตโนมัติไม่สำเร็จ:', error);
+    } finally {
+      groupChatPollInFlight = false;
+    }
+  }, 3000);
+}
 
 function subscribeToActiveStudyGroup(groupId) {
   if (activeStudyGroupChannel) {
@@ -3445,7 +3476,12 @@ function subscribeToActiveStudyGroup(groupId) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'study_group_tasks', filter: 'group_id=eq.' + groupId }, () => loadActiveGroupContent())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'study_group_announcements', filter: 'group_id=eq.' + groupId }, () => loadActiveGroupContent())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'study_group_members', filter: 'group_id=eq.' + groupId }, () => loadActiveGroupContent())
-    .subscribe();
+    .subscribe(status => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        console.warn('Group chat Realtime status:', status, '— ใช้ระบบตรวจสอบข้อความสำรอง');
+      }
+    });
+  startGroupChatFallbackPolling(groupId);
 }
 
 function showGroupsMessage(message, isError = false) {
@@ -3596,6 +3632,9 @@ function showGroupTab(tab) {
 }
 
 function backToStudyGroups() {
+  if (groupChatPollTimer) clearInterval(groupChatPollTimer);
+  groupChatPollTimer = null;
+  groupChatLastMessageId = null;
   document.getElementById('activeStudyGroup').hidden = true;
   document.getElementById('studyGroupsOverview').hidden = false;
 }
@@ -3604,7 +3643,7 @@ async function loadActiveGroupContent() {
   if (!activeStudyGroupId) return;
   const groupId = activeStudyGroupId;
   const chatPanel = document.getElementById('groupChatMessages');
-  if (chatPanel) chatPanel.innerHTML = '<div class="empty">กำลังโหลดข้อความ...</div>';
+  if (chatPanel && !chatPanel.children.length) chatPanel.innerHTML = '<div class="empty">กำลังโหลดข้อความ...</div>';
   try {
     const [membersResult, tasksResult, announcementsResult, messagesResult] = await Promise.all([
       supabaseClient.from('study_group_members').select('user_id,display_name,avatar_url,role,joined_at').eq('group_id', groupId).order('joined_at'),
@@ -3672,6 +3711,7 @@ async function loadActiveGroupContent() {
     const hiddenIds = new Set(hiddenResult.error ? [] : (hiddenResult.data || []).map(row => row.message_id));
     chatMessages = chatMessages.filter(message => !hiddenIds.has(message.id));
     activeGroupChatMessages = chatMessages;
+    groupChatLastMessageId = messagesResult.error ? groupChatLastMessageId : (messagesResult.data?.[messagesResult.data.length - 1]?.id || null);
     const imageUrlsByMessage = new Map();
     await Promise.all(chatMessages.map(async message => {
       const file = getGroupMessageFileData(message.body);
