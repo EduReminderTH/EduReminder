@@ -1322,8 +1322,25 @@ small, .muted, .helper-text, .brand-sub { font-weight: 400; }
   h2 { font-size: 19px; }
   h3 { font-size: 15px; }
 }
+
+/* Circular profile photo crop dialog */
+#profileAvatarCropModal[hidden]{display:none!important}
+#profileAvatarCropModal{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(18,30,22,.58);backdrop-filter:blur(4px)}
+.profile-avatar-crop-dialog{width:min(460px,100%);max-height:92vh;overflow:auto;background:var(--white);border:1px solid var(--border);border-radius:20px;padding:20px;box-shadow:0 24px 70px #0003}
+.profile-avatar-crop-title{font-size:19px;font-weight:700;color:var(--text);margin:0 0 5px}
+.profile-avatar-crop-help{font-size:13px;color:var(--muted);margin-bottom:15px}
+.profile-avatar-crop-stage{height:min(54vh,390px);min-height:260px;background:#17231b;border-radius:14px;overflow:hidden}
+.profile-avatar-crop-stage img{display:block;max-width:100%}
+.profile-avatar-crop-controls{display:flex;align-items:center;gap:12px;margin:15px 0}
+.profile-avatar-crop-controls label{font-size:13px;color:var(--muted);white-space:nowrap}
+.profile-avatar-crop-controls input{width:100%;accent-color:var(--green)}
+.profile-avatar-crop-actions{display:flex;justify-content:flex-end;gap:9px;flex-wrap:wrap}
+#profileAvatarCropper .cropper-view-box{border-radius:50%;outline:2px solid var(--green)}
+#profileAvatarCropper .cropper-face{border-radius:50%;background:transparent}
+@media(max-width:480px){.profile-avatar-crop-dialog{padding:15px}.profile-avatar-crop-stage{min-height:230px}}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
 </head>
 
 <body>
@@ -2423,8 +2440,33 @@ document.getElementById('welcomeContinueButton')
   });
 
 
-/* USER ACCOUNT */
-document.getElementById('profileAvatarInput').addEventListener('change', async event => {
+/* USER ACCOUNT — circular avatar crop */
+let profileAvatarCropper = null;
+let profileAvatarObjectUrl = null;
+
+function closeProfileAvatarCropper() {
+  const modal = document.getElementById('profileAvatarCropModal');
+  if (profileAvatarCropper) {
+    profileAvatarCropper.destroy();
+    profileAvatarCropper = null;
+  }
+  if (profileAvatarObjectUrl) {
+    URL.revokeObjectURL(profileAvatarObjectUrl);
+    profileAvatarObjectUrl = null;
+  }
+  modal.hidden = true;
+  document.getElementById('profileAvatarInput').value = '';
+}
+
+document.getElementById('profileAvatarCropCancel').addEventListener('click', closeProfileAvatarCropper);
+document.getElementById('profileAvatarCropModal').addEventListener('click', event => {
+  if (event.target.id === 'profileAvatarCropModal') closeProfileAvatarCropper();
+});
+document.getElementById('profileAvatarZoom').addEventListener('input', event => {
+  if (profileAvatarCropper) profileAvatarCropper.zoomTo(Number(event.target.value));
+});
+
+document.getElementById('profileAvatarInput').addEventListener('change', event => {
   const file = event.target.files?.[0];
   const message = document.getElementById('profileAvatarMessage');
   if (!file || !currentUser) return;
@@ -2438,12 +2480,61 @@ document.getElementById('profileAvatarInput').addEventListener('change', async e
     event.target.value = '';
     return;
   }
-  message.textContent = 'กำลังอัปโหลดรูป...';
-  const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
-  const path = currentUser.id + '/' + Date.now() + '.' + ext;
+  if (profileAvatarCropper) profileAvatarCropper.destroy();
+  if (profileAvatarObjectUrl) URL.revokeObjectURL(profileAvatarObjectUrl);
+  profileAvatarObjectUrl = URL.createObjectURL(file);
+  const image = document.getElementById('profileAvatarCropImage');
+  image.onload = () => {
+    document.getElementById('profileAvatarCropModal').hidden = false;
+    document.getElementById('profileAvatarZoom').value = '1';
+    profileAvatarCropper = new Cropper(image, {
+      aspectRatio: 1,
+      viewMode: 1,
+      dragMode: 'move',
+      autoCropArea: 0.82,
+      guides: false,
+      center: true,
+      background: false,
+      responsive: true,
+      restore: false,
+      cropBoxMovable: false,
+      cropBoxResizable: false,
+      toggleDragModeOnDblclick: false,
+      minContainerWidth: 260,
+      minContainerHeight: 280
+    });
+  };
+  image.onerror = () => {
+    message.textContent = 'เปิดไฟล์รูปไม่สำเร็จ กรุณาลองเลือกรูปใหม่';
+    closeProfileAvatarCropper();
+  };
+  image.src = profileAvatarObjectUrl;
+});
+
+document.getElementById('profileAvatarCropApply').addEventListener('click', async () => {
+  if (!profileAvatarCropper || !currentUser) return;
+  const button = document.getElementById('profileAvatarCropApply');
+  const message = document.getElementById('profileAvatarMessage');
+  button.disabled = true;
+  button.textContent = 'กำลังบันทึก...';
   try {
-    const { error: uploadError } = await supabaseClient.storage.from('avatars').upload(path, file, {
-      cacheControl: '3600', upsert: false, contentType: file.type
+    const squareCanvas = profileAvatarCropper.getCroppedCanvas({
+      width: 512, height: 512, imageSmoothingEnabled: true, imageSmoothingQuality: 'high'
+    });
+    if (!squareCanvas) throw new Error('ตัดรูปไม่สำเร็จ');
+    const circleCanvas = document.createElement('canvas');
+    circleCanvas.width = circleCanvas.height = 512;
+    const context = circleCanvas.getContext('2d');
+    context.beginPath();
+    context.arc(256, 256, 256, 0, Math.PI * 2);
+    context.closePath();
+    context.clip();
+    context.drawImage(squareCanvas, 0, 0, 512, 512);
+    const blob = await new Promise(resolve => circleCanvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('สร้างไฟล์รูปไม่สำเร็จ');
+    const path = currentUser.id + '/' + Date.now() + '.png';
+    const { error: uploadError } = await supabaseClient.storage.from('avatars').upload(path, blob, {
+      cacheControl: '3600', upsert: false, contentType: 'image/png'
     });
     if (uploadError) throw uploadError;
     const { data } = supabaseClient.storage.from('avatars').getPublicUrl(path);
@@ -2453,11 +2544,15 @@ document.getElementById('profileAvatarInput').addEventListener('change', async e
     if (updateError) throw updateError;
     currentUser = updated.user;
     updateSidebarUser();
+    const preview = document.getElementById('profileAvatarPreview');
+    if (preview) preview.innerHTML = '<img src="' + data.publicUrl + '" alt="รูปโปรไฟล์">';
     message.textContent = 'เปลี่ยนรูปโปรไฟล์เรียบร้อยแล้ว';
+    closeProfileAvatarCropper();
   } catch (error) {
     message.textContent = 'เปลี่ยนรูปไม่สำเร็จ: ' + error.message;
   } finally {
-    event.target.value = '';
+    button.disabled = false;
+    button.textContent = 'ใช้รูปนี้';
   }
 });
 
@@ -5114,5 +5209,22 @@ initializeAuth();
 </script>
 
 
+
+<div id="profileAvatarCropModal" hidden role="dialog" aria-modal="true" aria-labelledby="profileAvatarCropTitle">
+  <div class="profile-avatar-crop-dialog" id="profileAvatarCropper">
+    <h3 class="profile-avatar-crop-title" id="profileAvatarCropTitle">จัดตำแหน่งรูปโปรไฟล์</h3>
+    <div class="profile-avatar-crop-help">ลากรูปเพื่อจัดตำแหน่ง และปรับซูมให้พอดีกับกรอบวงกลม</div>
+    <div class="profile-avatar-crop-stage"><img id="profileAvatarCropImage" alt="รูปสำหรับตัดเป็นวงกลม"></div>
+    <div class="profile-avatar-crop-controls">
+      <label for="profileAvatarZoom">ซูม</label>
+      <input id="profileAvatarZoom" type="range" min="1" max="3" step="0.01" value="1">
+    </div>
+    <div class="profile-avatar-crop-actions">
+      <button type="button" class="btn btn-outline" id="profileAvatarCropCancel">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="profileAvatarCropApply">ใช้รูปนี้</button>
+    </div>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
 </body>
 </html>
